@@ -21,7 +21,7 @@ export const environment = {
     baseUrl: "",
     ordersApi: "",
     directOrdersApi: "",
-    lalamoveQuoteApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/lalamoveQuote",
+    lalamoveQuoteApi: "https://get-lalamove-quote-3ao45uhsoq-de.a.run.app",
     storefrontOrdersApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/orders",
     storefrontPickupApi: "https://us-central1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/pickup-details",
     storefrontLocationsApi: "https://us-central1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/locations",

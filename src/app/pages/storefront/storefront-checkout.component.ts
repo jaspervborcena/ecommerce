@@ -1,6 +1,5 @@
 import { AfterViewInit, Component, computed, inject, NgZone, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Auth } from '@angular/fire/auth';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Firestore, collection, doc, getDoc, getDocs, query, where } from '@angular/fire/firestore';
 import { AuthService } from '../../services/auth.service';
@@ -420,7 +419,6 @@ interface StorePickupDetails {
 })
 export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDestroy {
   private readonly fb = inject(FormBuilder);
-  private readonly firebaseAuth = inject(Auth);
   private readonly ngZone = inject(NgZone);
   private readonly cartService = inject(StorefrontCartService);
   private readonly firestore = inject(Firestore);
@@ -912,23 +910,16 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
         return;
       }
 
-      const firebaseUser = this.firebaseAuth.currentUser;
-      if (!firebaseUser) {
-        throw new Error('Sign in before requesting a delivery quote.');
-      }
-
-      const token = await firebaseUser.getIdToken();
       let response: Response;
       try {
         response = await fetch(environment.api.lalamoveQuoteApi, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
             storeId,
-            branchId: branchId || null,
+            ...(branchId ? { branchId } : {}),
             pickupCoordinates,
             destination: {
               address: this.form.controls.shippingDetails.controls.address.value?.trim() || '',
@@ -937,7 +928,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
           })
         });
       } catch {
-        throw new Error('The Lalamove quote service is unavailable. Its Cloud Function is not deployed or cannot be reached.');
+        throw new Error('The Lalamove quote service is unavailable or cannot be reached.');
       }
       const responseBody = await response.json() as { quote?: Omit<DeliveryQuote, 'receivedAt'>; error?: string };
       if (!response.ok) {
