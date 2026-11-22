@@ -20,6 +20,7 @@ export interface AppEnvironment {
     ordersApi: string;
     directOrdersApi: string;
     lalamoveQuoteApi: string;
+    mayaDynamicQrApi: string;
     storefrontOrdersApi: string;
     storefrontPickupApi: string;
     storefrontLocationsApi: string;

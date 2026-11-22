@@ -1,12 +1,26 @@
 import { AfterViewInit, Component, computed, inject, NgZone, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Firestore, collection, doc, getDoc, getDocs, query, where } from '@angular/fire/firestore';
+import {
+  Firestore,
+  arrayUnion,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where
+} from '@angular/fire/firestore';
 import { AuthService } from '../../services/auth.service';
 import { StorefrontCartService } from '../../services/storefront-cart.service';
+import { StoreService } from '../../services/store.service';
 import { Branch } from '../../interfaces/branch.interface';
 import { Store } from '../../interfaces/store.interface';
 import { environment } from '../../../environments/environment';
+import QRCode from 'qrcode';
 
 interface Coordinates {
   lat: number;
@@ -42,7 +56,14 @@ interface CheckoutReviewSnapshot {
     phoneNumber: string;
     address: string;
   };
-  items: Array<{ name: string; quantity: number; subtotal: number; currency?: string }>;
+  items: Array<{
+    productId: string;
+    name: string;
+    price: number;
+    quantity: number;
+    subtotal: number;
+    currency?: string;
+  }>;
   subtotal: number;
   deliveryFee: number;
   deliveryQuoteId: string | null;
@@ -132,15 +153,13 @@ interface StorePickupDetails {
     .review-line strong { color: #263248; }
     .review-items { display: grid; gap: 0.75rem; margin-top: 1rem; }
     .maya-payment { margin-top: 1.25rem; border-radius: 0.85rem; background: #f8fafc; padding: 1rem; text-align: center; }
-    .maya-qr-placeholder { display: grid; place-content: center; gap: 0.45rem; width: min(100%, 220px); aspect-ratio: 1; margin: 1rem auto; border: 2px dashed #9aa3b2; border-radius: 0.75rem; background: repeating-linear-gradient(45deg, #f8fafc, #f8fafc 12px, #eef1f6 12px, #eef1f6 24px); color: #374151; }
-    .maya-qr-placeholder strong { color: #5145cd; font-size: 1.3rem; letter-spacing: 0.08em; }
-    .maya-qr-placeholder span { font-size: 0.85rem; font-weight: 800; letter-spacing: 0.08em; }
-    .maya-qr-placeholder small { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; }
+    .maya-qr-image { display: block; width: min(100%, 260px); margin: 1rem auto; border-radius: 0.75rem; }
     .maya-payment-status { margin: 0.75rem 0 0; color: #92400e; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.06em; }
     .review-actions { display: grid; gap: 0.75rem; margin-top: 1.25rem; }
     .review-back-button { min-height: 2.8rem; border: 1px solid #d6dce7; border-radius: 0.7rem; background: #fff; color: #374151; font: inherit; font-weight: 650; cursor: pointer; }
     .review-back-button:focus-visible { outline: 3px solid rgba(101, 88, 220, 0.24); outline-offset: 2px; }
-    .review-payment-button { min-height: 2.8rem; border: 0; border-radius: 0.7rem; background: #a3a3b2; color: #fff; font: inherit; font-weight: 700; cursor: not-allowed; }
+    .review-payment-button { min-height: 2.8rem; border: 0; border-radius: 0.7rem; background: #5145cd; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    .review-payment-button:disabled { background: #a3a3b2; cursor: not-allowed; }
     @media (max-width: 720px) {
       .checkout-shell { width: min(100% - 1.25rem, 560px); padding: 2rem 0 3rem; }
       .checkout-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
@@ -269,6 +288,8 @@ interface StorePickupDetails {
                 </p>
               } @else {
                 <p class="ship-from-line" role="status">{{ storeDetailsError() }}</p>
+                <button type="button" class="quote-retry" [disabled]="storeDetailsLoading()"
+                  (click)="retryStorePickupDetails()">Retry pickup details</button>
               }
             </div>
           </section>
@@ -321,12 +342,12 @@ interface StorePickupDetails {
               } @else if (deliveryQuoteError()) {
                 {{ deliveryQuoteError() }}
                 @if (includeDeliveryFeeInPayment()) {
-                  <button type="button" class="quote-retry" (click)="requestLalamoveQuote()">Retry</button>
+                  <button type="button" class="quote-retry" (click)="requestLalamoveQuote(true)">Retry</button>
                 }
               } @else if (deliveryQuoteExpired()) {
                 The Lalamove quote expired. Get a fresh quote before placing your order.
                 @if (includeDeliveryFeeInPayment()) {
-                  <button type="button" class="quote-retry" (click)="requestLalamoveQuote()">Get new quote</button>
+                  <button type="button" class="quote-retry" (click)="requestLalamoveQuote(true)">Get new quote</button>
                 }
               } @else if (deliveryQuoteValid() && includeDeliveryFeeInPayment()) {
                 Lalamove delivery fee is included in payment.
@@ -338,7 +359,7 @@ interface StorePickupDetails {
                 Check this box to calculate the Lalamove delivery fee.
               }
             </p>
-            <button type="submit" class="storefront-submit" [disabled]="isSubmitting() || items().length === 0 || (includeDeliveryFeeInPayment() && (!deliveryQuoteValid() || deliveryQuoteLoading()))">{{ isSubmitting() ? 'Preparing review...' : 'Review order' }}</button>
+            <button type="submit" class="storefront-submit" [disabled]="isSubmitting() || items().length === 0 || (includeDeliveryFeeInPayment() && (!deliveryQuoteValid() || deliveryQuoteLoading()))">{{ isSubmitting() ? 'Saving draft...' : 'Review order' }}</button>
             <p *ngIf="message()" class="checkout-message" [class.text-emerald-600]="isSuccess()" [class.text-rose-600]="!isSuccess()" role="status" aria-live="polite">{{ message() }}</p>
         </aside>
       </form>
@@ -396,20 +417,43 @@ interface StorePickupDetails {
             <section class="maya-payment" aria-labelledby="maya-payment-title">
               <h3 id="maya-payment-title" class="review-card-title">Pay with Maya</h3>
               <p class="review-line">Amount due: <strong>{{ review.total | currency:review.currency }}</strong></p>
-              <div class="maya-qr-placeholder" aria-label="Maya QR placeholder. Not scannable.">
-                <strong>MAYA</strong>
-                <span>QR PLACEHOLDER</span>
-                <small>NOT SCANNABLE</small>
-              </div>
-              <p class="review-line">
-                Maya checkout and webhook verification are not configured yet. This placeholder cannot accept payment.
+              <p *ngIf="mayaQrAmount() !== null" class="review-line">
+                Maya Sandbox amount: <strong>{{ mayaQrAmount() | currency:mayaQrCurrency() }}</strong>
               </p>
-              <p class="maya-payment-status">ORDER NOT SUBMITTED — A VERIFIED PAYMENT IS REQUIRED</p>
+              <p *ngIf="mayaQrLoading()" class="review-line" role="status">Creating your Maya Sandbox QR...</p>
+              <img *ngIf="mayaQrImageUrl()" class="maya-qr-image" [src]="mayaQrImageUrl()" alt="Maya Sandbox payment QR code">
+              <p *ngIf="!mayaQrImageUrl() && !mayaQrLoading() && !mayaQrError()" class="review-line">
+                Your order is saved as a draft. A Maya Sandbox QR will be generated for this invoice.
+              </p>
+              <p *ngIf="mayaQrError()" class="review-line text-rose-600" role="alert">{{ mayaQrError() }}</p>
+              <button *ngIf="mayaQrError()" type="button" class="review-back-button"
+                [disabled]="mayaQrLoading()" (click)="retryMayaQr()">Try creating QR again</button>
+              <p *ngIf="mayaCheckoutUrl()" class="review-line">
+                <a [href]="mayaCheckoutUrl()" target="_blank" rel="noopener noreferrer">Open Maya Sandbox checkout</a>
+              </p>
+              <p class="maya-payment-status">Payment status: {{ paymentStatus() }}</p>
+              <p class="review-line">After paying, wait for payment verification before submitting. A browser redirect does not confirm payment.</p>
+              <p class="maya-payment-status">Delivery status: {{ deliveryStatus() }}</p>
             </section>
 
+            <p *ngIf="orderError()" class="checkout-message text-rose-600" role="alert">{{ orderError() }}</p>
+            <p *ngIf="draftOrder() as draft" class="checkout-message" role="status" aria-live="polite">
+              Order ID: {{ draft.orderId }} · Invoice: {{ draft.invoiceNumber }} · Status: {{ orderStatus() }}
+            </p>
+            <p *ngIf="deliveryTrackingAvailable()" class="checkout-message">
+              <a [href]="trackingUrl()" target="_blank" rel="noopener noreferrer">Track your rider</a>
+            </p>
+
             <div class="review-actions">
-              <button type="button" class="review-back-button" (click)="backToCheckout()">Back to edit details</button>
-              <button type="button" class="review-payment-button" disabled>Maya payment setup required</button>
+              <button type="button" class="review-back-button" [disabled]="orderSubmitting() || !!draftOrder()" (click)="backToCheckout()">Back to edit details</button>
+              <button type="button" class="review-payment-button"
+                [disabled]="orderSubmitting() || !draftOrder() || paymentStatus().toLowerCase() !== 'paid' || orderStatus() !== 'PendingPayment'"
+                (click)="submitOrder()">
+                {{ orderSubmitting() ? 'Submitting order...' : orderStatus() === 'PendingPayment' ? 'Submit order' : 'Order submitted' }}
+              </button>
+              <button *ngIf="deliveryStatus() === 'Delivered'" type="button" class="review-payment-button"
+                [disabled]="orderSubmitting() || orderStatus() !== 'ReadyForPickup'"
+                (click)="acceptDelivery()">Confirm delivery received</button>
             </div>
           </aside>
         </section>
@@ -423,6 +467,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
   private readonly cartService = inject(StorefrontCartService);
   private readonly firestore = inject(Firestore);
   private readonly authService = inject(AuthService);
+  private readonly storeService = inject(StoreService);
 
   readonly items = this.cartService.items;
   readonly subtotal = this.cartService.subtotal;
@@ -443,6 +488,22 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
   readonly isSuccess = signal(false);
   readonly checkoutStage = signal<'details' | 'review'>('details');
   readonly reviewSnapshot = signal<CheckoutReviewSnapshot | null>(null);
+  readonly orderSubmitting = signal(false);
+  readonly orderError = signal('');
+  readonly draftOrder = signal<{ orderId: string; invoiceNumber: string } | null>(null);
+  readonly orderStatus = signal('PendingPayment');
+  readonly paymentStatus = signal('Pending');
+  readonly mayaQrImageUrl = signal('');
+  readonly mayaCheckoutUrl = signal('');
+  readonly mayaQrAmount = signal<number | null>(null);
+  readonly mayaQrCurrency = signal('');
+  readonly mayaQrLoading = signal(false);
+  readonly mayaQrError = signal('');
+  readonly deliveryStatus = signal('NotBooked');
+  readonly trackingUrl = signal('');
+  readonly deliveryTrackingAvailable = computed(() =>
+    ['DriverAssigned', 'PickedUp', 'InTransit'].includes(this.deliveryStatus()) && !!this.trackingUrl()
+  );
   readonly isShippingAddressExpanded = signal(true);
   readonly addressAutocompleteStatus = signal('');
   readonly addressSuggestions = signal<any[]>([]);
@@ -459,6 +520,14 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
   private selectedAddressText = '';
   private pickupCoordinates: Coordinates | null = null;
   private storeDetailsLoadPromise?: Promise<void>;
+  private storeDetailsLoadKey = '';
+  private pendingOrderReference: { orderId: string; invoiceNumber: string } | null = null;
+  private stopOrderListener?: () => void;
+  private stopPaymentListener?: () => void;
+  private stopDeliveryListener?: () => void;
+  private listeningPaymentId = '';
+  private listeningDeliveryId = '';
+  private mayaQrInvoiceRequested = '';
   private quoteRequestSequence = 0;
   private quotedRouteKey = '';
   private quoteExpiryTimer?: number;
@@ -490,6 +559,9 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     if (this.quoteExpiryTimer !== undefined) {
       window.clearTimeout(this.quoteExpiryTimer);
     }
+    this.stopOrderListener?.();
+    this.stopPaymentListener?.();
+    this.stopDeliveryListener?.();
   }
 
   toggleShippingAddress(): void {
@@ -515,14 +587,35 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     this.loadGooglePlaces();
   }
 
-  private loadStoreDetails(): Promise<void> {
+  private loadStoreDetails(forceRefresh = false): Promise<void> {
+    const cartSnapshot = this.cartService.getCartSnapshot();
+    const loadKey = JSON.stringify([
+      cartSnapshot.storeId,
+      cartSnapshot.companyId || environment.companyId,
+      cartSnapshot.branchId || ''
+    ]);
+
+    if (forceRefresh || loadKey !== this.storeDetailsLoadKey) {
+      this.storeDetailsLoadPromise = undefined;
+      this.storeDetailsLoadKey = loadKey;
+      this.storeDetails.set(null);
+      this.storeDetailsError.set('');
+    }
+
     if (!this.storeDetailsLoadPromise) {
-      this.storeDetailsLoadPromise = this.fetchStoreDetails();
+      this.storeDetailsLoading.set(true);
+      const loadPromise = this.fetchStoreDetails().then(() => {
+        if (!this.storeDetails() && this.storeDetailsLoadPromise === loadPromise) {
+          this.storeDetailsLoadPromise = undefined;
+        }
+      });
+      this.storeDetailsLoadPromise = loadPromise;
     }
     return this.storeDetailsLoadPromise;
   }
 
   private async fetchStoreDetails(): Promise<void> {
+    this.storeDetailsError.set('');
     const cartSnapshot = this.cartService.getCartSnapshot();
     const storeId = cartSnapshot.storeId;
     if (!storeId) {
@@ -562,6 +655,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
         address,
         phoneNumber: typeof pickup?.phoneNumber === 'string' ? pickup.phoneNumber.trim() : ''
       });
+      this.storeDetailsError.set('');
     } catch (error) {
       console.warn('Pickup details API is unavailable; reading the selected store from Firestore.', error);
       try {
@@ -578,6 +672,13 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
       }
     } finally {
       this.storeDetailsLoading.set(false);
+    }
+  }
+
+  async retryStorePickupDetails(): Promise<void> {
+    await this.loadStoreDetails(true);
+    if (this.storeDetails() && this.includeDeliveryFeeInPayment()) {
+      await this.requestLalamoveQuote();
     }
   }
 
@@ -858,7 +959,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     }
   }
 
-  async requestLalamoveQuote(): Promise<void> {
+  async requestLalamoveQuote(retryPickupDetails = false): Promise<void> {
     if (!this.includeDeliveryFeeInPayment() || !this.shippingAddressProvided() || this.deliveryQuoteLoading()) {
       return;
     }
@@ -883,7 +984,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
         throw new Error('Google could not resolve the delivery address location. Choose a suggested address or enter a correct address.');
       }
 
-      await this.loadStoreDetails();
+      await this.loadStoreDetails(retryPickupDetails && !this.storeDetails());
       const store = this.storeDetails();
       const cartSnapshot = this.cartService.getCartSnapshot();
       const storeId = cartSnapshot.storeId;
@@ -1174,7 +1275,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
       const deliveryQuote = this.deliveryQuoteValid() ? this.deliveryQuote() : null;
       const includeDeliveryFee = this.includeDeliveryFeeInPayment();
       const deliveryFee = deliveryQuote?.fee || 0;
-      this.reviewSnapshot.set({
+      const review: CheckoutReviewSnapshot = {
         customerName: this.form.controls.customerName.value?.trim() || '',
         phoneNumber: this.form.controls.phoneNumber.value?.trim() || '',
         shippingDetails: {
@@ -1195,7 +1296,9 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
           address: store.address
         },
         items: snapshot.items.map(item => ({
+          productId: item.productId,
           name: item.name,
+          price: item.price,
           quantity: item.quantity,
           subtotal: item.subtotal,
           currency: item.currency
@@ -1206,14 +1309,18 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
         includeDeliveryFee,
         total: snapshot.subtotal + (includeDeliveryFee ? deliveryFee : 0),
         currency: includeDeliveryFee ? deliveryQuote?.currency || snapshot.currency : snapshot.currency
-      });
+      };
+      this.reviewSnapshot.set(review);
+      await this.saveDraftOrder(review);
       this.form.disable();
       this.checkoutStage.set('review');
       this.message.set('');
       this.isSuccess.set(false);
     } catch (err) {
-      console.error('Could not prepare the storefront checkout review.', err);
-      this.message.set('Could not prepare the order review. Your cart is unchanged; please try again.');
+      console.error('Could not save the storefront order draft.', err);
+      this.message.set(err instanceof Error
+        ? err.message
+        : 'Could not save the order draft. Your cart is unchanged; please try again.');
       this.isSuccess.set(false);
     } finally {
       this.isSubmitting.set(false);
@@ -1221,9 +1328,330 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
   }
 
   backToCheckout(): void {
+    if (this.draftOrder()) {
+      return;
+    }
     this.form.enable();
     this.reviewSnapshot.set(null);
     this.checkoutStage.set('details');
+  }
+
+  private async saveDraftOrder(review: CheckoutReviewSnapshot): Promise<void> {
+    const user = this.authService.currentUser();
+    const cart = this.cartService.getCartSnapshot();
+    if (!user) {
+      throw new Error('Sign in before saving an order draft.');
+    }
+    if (!cart.storeId || cart.items.length === 0) {
+      throw new Error('Your cart is empty or the selected store is unavailable.');
+    }
+
+    if (!this.pendingOrderReference) {
+      this.pendingOrderReference = {
+        orderId: doc(collection(this.firestore, 'orders')).id,
+        invoiceNumber: this.storeService.generateRandomInvoiceNo()
+      };
+    }
+
+    const { orderId, invoiceNumber } = this.pendingOrderReference;
+    const orderRef = doc(this.firestore, 'orders', orderId);
+    const now = new Date();
+    const orderItems = review.items.map(item => ({
+      productId: item.productId,
+      productName: item.name,
+      name: item.name,
+      quantity: item.quantity,
+      price: item.price,
+      total: item.subtotal,
+      subtotal: item.subtotal,
+      vat: 0,
+      discount: 0,
+      isVatExempt: false,
+      currency: item.currency || review.currency
+    }));
+
+    await setDoc(orderRef, {
+      orderId,
+      invoiceNumber,
+      orderSource: 'storefront',
+      uid: user.uid,
+      createdBy: user.uid,
+      companyId: cart.companyId || environment.companyId,
+      storeId: cart.storeId,
+      ...(cart.branchId ? { branchId: cart.branchId } : {}),
+      status: 'DRAFT',
+      orderStatus: 'PendingPayment',
+      statusHistory: [{ status: 'PendingPayment', changedAt: now, changedBy: user.uid }],
+      statusTags: ['PendingPayment'],
+      createdAt: now,
+      updatedAt: now,
+      customerName: review.customerName,
+      customerPhone: review.phoneNumber,
+      customerEmail: user.email || '',
+      customerInfo: {
+        customerId: user.uid,
+        fullName: review.customerName,
+        contactNumber: review.phoneNumber,
+        address: review.shippingDetails.address
+      },
+      shippingDetails: review.shippingDetails,
+      shipFrom: review.shipFrom,
+      items: orderItems,
+      subtotal: review.subtotal,
+      grossAmount: review.subtotal,
+      deliveryFee: review.deliveryFee,
+      deliveryQuoteId: review.deliveryQuoteId,
+      includeDeliveryFee: review.includeDeliveryFee,
+      totalAmount: review.total,
+      netAmount: review.total,
+      vatAmount: 0,
+      vatExemptAmount: 0,
+      discountAmount: 0,
+      currency: review.currency,
+      message: 'Storefront order draft'
+    });
+
+    this.draftOrder.set({ orderId, invoiceNumber });
+    this.orderStatus.set('PendingPayment');
+    this.paymentStatus.set('Pending');
+    this.mayaQrImageUrl.set('');
+    this.mayaCheckoutUrl.set('');
+    this.mayaQrAmount.set(null);
+    this.mayaQrCurrency.set('');
+    this.mayaQrError.set('');
+    this.deliveryStatus.set('NotBooked');
+    this.listenToOrder(orderId);
+    void this.showMayaQr(invoiceNumber);
+  }
+
+  private listenToOrder(orderId: string): void {
+    this.stopOrderListener?.();
+    this.stopOrderListener = onSnapshot(
+      doc(this.firestore, 'orders', orderId),
+      snapshot => {
+        if (!snapshot.exists()) {
+          this.orderError.set('The saved order could not be found.');
+          return;
+        }
+
+        const order = snapshot.data();
+        this.orderStatus.set(
+          typeof order['orderStatus'] === 'string'
+            ? order['orderStatus']
+            : typeof order['status'] === 'string' ? order['status'] : 'PendingPayment'
+        );
+        this.watchPayment(typeof order['paymentId'] === 'string' ? order['paymentId'] : '');
+        this.watchDelivery(typeof order['deliveryId'] === 'string' ? order['deliveryId'] : '');
+      },
+      error => {
+        console.error('Could not watch storefront order status.', error);
+        this.orderError.set('Could not refresh payment or order status. Reload the page to try again.');
+      }
+    );
+  }
+
+  private watchPayment(paymentId: string): void {
+    if (paymentId === this.listeningPaymentId) {
+      return;
+    }
+
+    this.stopPaymentListener?.();
+    this.listeningPaymentId = paymentId;
+    this.paymentStatus.set('Pending');
+    if (!paymentId) {
+      return;
+    }
+
+    this.stopPaymentListener = onSnapshot(
+      doc(this.firestore, 'payments', paymentId),
+      snapshot => {
+        if (!snapshot.exists()) {
+          this.paymentStatus.set('Pending');
+          return;
+        }
+
+        const payment = snapshot.data();
+        this.paymentStatus.set(
+          typeof payment['paymentStatus'] === 'string' ? payment['paymentStatus'] : 'Pending'
+        );
+        if (typeof payment['qrImageUrl'] === 'string' && payment['qrImageUrl']) {
+          this.mayaQrImageUrl.set(payment['qrImageUrl']);
+        }
+        if (typeof payment['checkoutUrl'] === 'string' && payment['checkoutUrl']) {
+          this.mayaCheckoutUrl.set(payment['checkoutUrl']);
+        }
+        const paymentAmount = typeof payment['amount'] === 'number'
+          ? payment['amount']
+          : typeof payment['amount'] === 'string' ? Number(payment['amount']) : Number.NaN;
+        if (Number.isFinite(paymentAmount)) {
+          this.mayaQrAmount.set(paymentAmount);
+        }
+        if (typeof payment['currency'] === 'string' && payment['currency']) {
+          this.mayaQrCurrency.set(payment['currency']);
+        }
+      },
+      error => {
+        console.error('Could not watch storefront payment status.', error);
+        this.orderError.set('Could not refresh payment status. Reload the page to try again.');
+      }
+    );
+  }
+
+  retryMayaQr(): void {
+    const invoiceNumber = this.draftOrder()?.invoiceNumber;
+    if (invoiceNumber) {
+      void this.showMayaQr(invoiceNumber, true);
+    }
+  }
+
+  private async showMayaQr(invoiceNumber: string, retry = false): Promise<void> {
+    if (this.mayaQrLoading() || (!retry && this.mayaQrInvoiceRequested === invoiceNumber)) {
+      return;
+    }
+
+    this.mayaQrInvoiceRequested = invoiceNumber;
+    this.mayaQrLoading.set(true);
+    this.mayaQrError.set('');
+    try {
+      const response = await fetch(environment.api.mayaDynamicQrApi, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceNumber })
+      });
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw new Error('The Maya payment service returned an invalid response.');
+      }
+      const result = payload as Record<string, unknown>;
+      if (!response.ok) {
+        throw new Error(typeof result['error'] === 'string'
+          ? result['error']
+          : 'Could not create Maya QR payment.');
+      }
+
+      const qrCodeBody = result['qrCodeBody'];
+      const amountValue = result['amount'];
+      const amount = typeof amountValue === 'number'
+        ? amountValue
+        : typeof amountValue === 'string' ? Number(amountValue) : Number.NaN;
+      const currency = result['currency'];
+      if (typeof qrCodeBody !== 'string' || !qrCodeBody ||
+          !Number.isFinite(amount) || typeof currency !== 'string' || !currency.trim()) {
+        throw new Error('The Maya payment service returned an invalid QR response.');
+      }
+
+      this.mayaQrImageUrl.set(await QRCode.toDataURL(qrCodeBody));
+      this.mayaQrAmount.set(amount);
+      this.mayaQrCurrency.set(currency);
+      this.mayaCheckoutUrl.set(typeof result['redirectUrl'] === 'string' ? result['redirectUrl'] : '');
+    } catch (error) {
+      console.error('Could not create Maya Sandbox QR.', error);
+      this.mayaQrInvoiceRequested = '';
+      this.mayaQrError.set(error instanceof Error ? error.message : 'Could not create Maya QR payment.');
+    } finally {
+      this.mayaQrLoading.set(false);
+    }
+  }
+
+  private watchDelivery(deliveryId: string): void {
+    if (deliveryId === this.listeningDeliveryId) {
+      return;
+    }
+
+    this.stopDeliveryListener?.();
+    this.listeningDeliveryId = deliveryId;
+    this.deliveryStatus.set('NotBooked');
+    this.trackingUrl.set('');
+    if (!deliveryId) {
+      return;
+    }
+
+    this.stopDeliveryListener = onSnapshot(
+      doc(this.firestore, 'deliveries', deliveryId),
+      snapshot => {
+        if (!snapshot.exists()) {
+          this.deliveryStatus.set('NotBooked');
+          return;
+        }
+
+        const delivery = snapshot.data();
+        this.deliveryStatus.set(
+          typeof delivery['deliveryStatus'] === 'string' ? delivery['deliveryStatus'] : 'NotBooked'
+        );
+        this.trackingUrl.set(typeof delivery['trackingUrl'] === 'string' ? delivery['trackingUrl'] : '');
+      },
+      error => {
+        console.error('Could not watch storefront delivery status.', error);
+        this.orderError.set('Could not refresh delivery status. Reload the page to try again.');
+      }
+    );
+  }
+
+  async submitOrder(): Promise<void> {
+    const draft = this.draftOrder();
+    const user = this.authService.currentUser();
+    if (!draft || !user || this.orderSubmitting() || this.orderStatus() !== 'PendingPayment') {
+      return;
+    }
+    if (this.paymentStatus().toLowerCase() !== 'paid') {
+      this.orderError.set('The order can be submitted after payment is verified.');
+      return;
+    }
+
+    this.orderSubmitting.set(true);
+    this.orderError.set('');
+    try {
+      const now = new Date();
+      await updateDoc(doc(this.firestore, 'orders', draft.orderId), {
+        status: 'REQUEST',
+        orderStatus: 'PendingAcceptance',
+        statusHistory: arrayUnion({ status: 'PendingAcceptance', changedAt: now, changedBy: user.uid }),
+        statusTags: arrayUnion('PendingAcceptance'),
+        submittedAt: now,
+        updatedAt: now
+      });
+      this.orderStatus.set('PendingAcceptance');
+      try {
+        this.cartService.clear();
+      } catch (error) {
+        console.error('Order was submitted, but the cart could not be cleared.', error);
+        this.orderError.set('Your order was submitted, but the cart could not be cleared.');
+      }
+    } catch (error) {
+      console.error('Could not submit the paid storefront order.', error);
+      this.orderError.set(error instanceof Error ? error.message : 'Could not submit the order. Please try again.');
+    } finally {
+      this.orderSubmitting.set(false);
+    }
+  }
+
+  async acceptDelivery(): Promise<void> {
+    const draft = this.draftOrder();
+    const user = this.authService.currentUser();
+    if (!draft || !user || this.orderSubmitting() ||
+        this.orderStatus() !== 'ReadyForPickup' || this.deliveryStatus() !== 'Delivered') {
+      return;
+    }
+
+    this.orderSubmitting.set(true);
+    this.orderError.set('');
+    try {
+      const now = new Date();
+      await updateDoc(doc(this.firestore, 'orders', draft.orderId), {
+        status: 'COMPLETED',
+        orderStatus: 'Completed',
+        statusHistory: arrayUnion({ status: 'Completed', changedAt: now, changedBy: user.uid }),
+        statusTags: arrayUnion('Completed'),
+        customerAcceptedAt: now,
+        updatedAt: now
+      });
+      this.orderStatus.set('Completed');
+    } catch (error) {
+      console.error('Could not confirm storefront delivery.', error);
+      this.orderError.set(error instanceof Error ? error.message : 'Could not confirm delivery. Please try again.');
+    } finally {
+      this.orderSubmitting.set(false);
+    }
   }
 
   private getMissingRequiredFieldLabels(): string[] {

@@ -17,6 +17,73 @@ service cloud.firestore {
       return request.resource.data.uid == request.auth.uid;
     }
 
+    function isPaidStorefrontPayment(paymentId, orderId, amount, currency) {
+      let paymentPath = /databases/$(database)/documents/payments/$(paymentId);
+      return exists(paymentPath) &&
+        get(paymentPath).data.orderId == orderId &&
+        get(paymentPath).data.paymentStatus == 'Paid' &&
+        get(paymentPath).data.amount == amount &&
+        get(paymentPath).data.currency == currency;
+    }
+
+    function canSubmitPaidStorefrontDraft() {
+      return isAuthenticated() &&
+        resource.data.orderSource == 'storefront' &&
+        resource.data.uid == request.auth.uid &&
+        resource.data.status == 'DRAFT' &&
+        resource.data.orderStatus == 'PendingPayment' &&
+        ('paymentId' in resource.data) &&
+        resource.data.paymentId is string &&
+        isPaidStorefrontPayment(
+          resource.data.paymentId,
+          resource.data.orderId,
+          resource.data.totalAmount,
+          resource.data.currency
+        ) &&
+        request.resource.data.status == 'REQUEST' &&
+        request.resource.data.orderStatus == 'PendingAcceptance' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'orderStatus', 'statusHistory', 'statusTags', 'submittedAt', 'updatedAt'
+        ]);
+    }
+
+    function canConfirmStorefrontDelivery() {
+      return isAuthenticated() &&
+        resource.data.orderSource == 'storefront' &&
+        resource.data.uid == request.auth.uid &&
+        resource.data.orderStatus == 'ReadyForPickup' &&
+        ('paymentId' in resource.data) &&
+        resource.data.paymentId is string &&
+        isPaidStorefrontPayment(
+          resource.data.paymentId,
+          resource.data.orderId,
+          resource.data.totalAmount,
+          resource.data.currency
+        ) &&
+        ('deliveryId' in resource.data) &&
+        resource.data.deliveryId is string &&
+        isDeliveredStorefrontOrder(resource.data.deliveryId, resource.data.orderId) &&
+        request.resource.data.status == 'COMPLETED' &&
+        request.resource.data.orderStatus == 'Completed' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'orderStatus', 'statusHistory', 'statusTags', 'customerAcceptedAt', 'updatedAt'
+        ]);
+    }
+
+    function isDeliveredStorefrontOrder(deliveryId, orderId) {
+      let deliveryPath = /databases/$(database)/documents/deliveries/$(deliveryId);
+      return exists(deliveryPath) &&
+        get(deliveryPath).data.orderId == orderId &&
+        get(deliveryPath).data.deliveryStatus == 'Delivered';
+    }
+
+    function canReadStorefrontRelatedOrder(orderId) {
+      let orderPath = /databases/$(database)/documents/orders/$(orderId);
+      return isAuthenticated() &&
+        exists(orderPath) &&
+        get(orderPath).data.uid == request.auth.uid;
+    }
+
     function isSafePublicStorefrontStore(data) {
       return data.keys().hasOnly([
           'companyId', 'storeName', 'branchName', 'address', 'status', 'logoUrl'
@@ -215,10 +282,40 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read: if isAuthenticated() && 
                   (resource == null || resource.data.uid == request.auth.uid || !('uid' in resource.data));
-      allow create: if isAuthenticated() && isCreatingOwnDocument();
-      allow update: if isAuthenticated() && 
-                    (isOwner(resource) || (!('uid' in resource.data) && request.resource.data.uid == request.auth.uid));
-      allow delete: if isAuthenticated() && isOwner(resource);
+      allow create: if isAuthenticated() &&
+        isCreatingOwnDocument() &&
+        (!('orderSource' in request.resource.data) ||
+          request.resource.data.orderSource != 'storefront' ||
+          (request.resource.data.orderId == orderId &&
+            request.resource.data.invoiceNumber is string &&
+            request.resource.data.status == 'DRAFT' &&
+            request.resource.data.orderStatus == 'PendingPayment' &&
+            request.resource.data.totalAmount is number &&
+            request.resource.data.currency is string &&
+            !('paymentId' in request.resource.data) &&
+            !('deliveryId' in request.resource.data) &&
+            request.resource.data.shippingDetails is map &&
+            request.resource.data.items is list));
+      allow update: if isAuthenticated() &&
+        (canSubmitPaidStorefrontDraft() ||
+          canConfirmStorefrontDelivery() ||
+          ((!('orderSource' in resource.data) || resource.data.orderSource != 'storefront') &&
+            (isOwner(resource) || (!('uid' in resource.data) && request.resource.data.uid == request.auth.uid))));
+      allow delete: if isAuthenticated() &&
+        isOwner(resource) &&
+        (!('orderSource' in resource.data) || resource.data.orderSource != 'storefront');
+    }
+
+    match /payments/{paymentId} {
+      allow read: if resource.data.orderId is string &&
+        canReadStorefrontRelatedOrder(resource.data.orderId);
+      allow write: if false;
+    }
+
+    match /deliveries/{deliveryId} {
+      allow read: if resource.data.orderId is string &&
+        canReadStorefrontRelatedOrder(resource.data.orderId);
+      allow write: if false;
     }
     
     // Order Details Collection - Users can only access their own order details
