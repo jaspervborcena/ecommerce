@@ -22,7 +22,7 @@ export const environment = {
     ordersApi: "",
     directOrdersApi: "",
     lalamoveQuoteApi: "https://get-lalamove-quote-3ao45uhsoq-de.a.run.app",
-    mayaDynamicQrApi: "https://pg-sandbox.paymaya.com/payments/v1/qr/payments",
+    mayaDynamicQrApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/maya/qr",
     mayaPublicApiKey: "pk-MOfNKu3FmHMVHtjyjG7vhr7vFevRkWxmxYL1Yq6iFk5",
     storefrontOrdersApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/orders",
     storefrontProductsApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/products",

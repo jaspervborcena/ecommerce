@@ -1,5 +1,6 @@
 import { AfterViewInit, Component, computed, inject, NgZone, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { Auth } from '@angular/fire/auth';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import {
   Firestore,
@@ -466,6 +467,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
   private readonly ngZone = inject(NgZone);
   private readonly cartService = inject(StorefrontCartService);
   private readonly firestore = inject(Firestore);
+  private readonly auth = inject(Auth);
   private readonly authService = inject(AuthService);
   private readonly storeService = inject(StoreService);
 
@@ -1421,7 +1423,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     this.mayaQrError.set('');
     this.deliveryStatus.set('NotBooked');
     this.listenToOrder(orderId);
-    void this.showMayaQr(invoiceNumber, review.total, review.currency);
+    void this.showMayaQr(orderId, invoiceNumber);
   }
 
   private listenToOrder(orderId: string): void {
@@ -1499,16 +1501,16 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
 
   retryMayaQr(): void {
     const invoiceNumber = this.draftOrder()?.invoiceNumber;
+    const orderId = this.draftOrder()?.orderId;
     const review = this.reviewSnapshot();
-    if (invoiceNumber && review) {
-      void this.showMayaQr(invoiceNumber, review.total, review.currency, true);
+    if (invoiceNumber && orderId && review) {
+      void this.showMayaQr(orderId, invoiceNumber, true);
     }
   }
 
   private async showMayaQr(
+    orderId: string,
     invoiceNumber: string,
-    amount: number,
-    currency: string,
     retry = false
   ): Promise<void> {
     if (this.mayaQrLoading() || (!retry && this.mayaQrInvoiceRequested === invoiceNumber)) {
@@ -1519,28 +1521,18 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     this.mayaQrLoading.set(true);
     this.mayaQrError.set('');
     try {
-      const directSandboxRequest = Boolean(environment.api.mayaPublicApiKey);
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      let requestBody: Record<string, unknown>;
-
-      if (directSandboxRequest) {
-        headers['Authorization'] = `Basic ${btoa(`${environment.api.mayaPublicApiKey}:`)}`;
-        headers['X-Idempotency-Key'] = invoiceNumber;
-        requestBody = {
-          totalAmount: {
-            currency,
-            value: amount.toFixed(2)
-          },
-          requestReferenceNumber: invoiceNumber
-        };
-      } else {
-        requestBody = { invoiceNumber };
+      const user = this.auth.currentUser;
+      if (!user) {
+        throw new Error('Sign in again before creating a Maya QR payment.');
       }
 
       const response = await fetch(environment.api.mayaDynamicQrApi, {
         method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody)
+        headers: {
+          'Authorization': `Bearer ${await user.getIdToken()}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ orderId })
       });
       const payload: unknown = await response.json();
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -1557,17 +1549,15 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
       }
 
       const qrCodeBody = result['qrCodeBody'];
-      const paymentAmount = directSandboxRequest
-        ? amount
-        : typeof result['amount'] === 'number'
-          ? result['amount']
-          : typeof result['amount'] === 'string' ? Number(result['amount']) : Number.NaN;
-      const paymentCurrency = directSandboxRequest ? currency : result['currency'];
+      const paymentAmount = typeof result['amount'] === 'number'
+        ? result['amount']
+        : typeof result['amount'] === 'string' ? Number(result['amount']) : Number.NaN;
+      const paymentCurrency = result['currency'];
       const paymentId = result['paymentId'];
       if (typeof qrCodeBody !== 'string' || !qrCodeBody ||
           !Number.isFinite(paymentAmount) ||
           typeof paymentCurrency !== 'string' || !paymentCurrency.trim() ||
-          (directSandboxRequest && (typeof paymentId !== 'string' || !paymentId))) {
+          typeof paymentId !== 'string' || !paymentId) {
         throw new Error('The Maya payment service returned an invalid QR response.');
       }
 

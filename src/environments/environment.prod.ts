@@ -23,7 +23,7 @@ export const environment = {
     // directOrdersApi intentionally disabled for Firestore-only Sales Summary
     directOrdersApi: "",
     lalamoveQuoteApi: "https://get-lalamove-quote-7bpeqovfmq-de.a.run.app",
-    mayaDynamicQrApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/maya_create_dynamic_qr",
+    mayaDynamicQrApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/maya/qr",
     mayaPublicApiKey: "",
     storefrontOrdersApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/orders",
     storefrontProductsApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/products",

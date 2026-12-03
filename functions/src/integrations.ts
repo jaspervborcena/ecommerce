@@ -274,6 +274,96 @@ app.get('/v1/storefront/pickup-details', async (req, res) => {
   }
 });
 
+// Create the Maya QR on the server so browser CORS restrictions do not block
+// the payment request and the amount always comes from the saved order.
+app.post('/v1/storefront/maya/qr', async (req, res) => {
+  const uid = await getAuthenticatedUid(req, res);
+  if (!uid) return;
+
+  const orderId = nonEmptyString(req.body?.orderId);
+  if (!orderId || orderId.length > 128) {
+    res.status(400).json({ error: 'A valid orderId is required.' });
+    return;
+  }
+
+  try {
+    const orderRef = db.collection('orders').doc(orderId);
+    const orderSnapshot = await orderRef.get();
+    const order = orderSnapshot.data() || {};
+    if (!orderSnapshot.exists || order['uid'] !== uid || order['orderSource'] !== 'storefront') {
+      throw new StorefrontOrdersApiError(404, 'The storefront order could not be found.');
+    }
+    if (order['status'] !== 'DRAFT' || order['orderStatus'] !== 'PendingPayment') {
+      throw new StorefrontOrdersApiError(409, 'This order is no longer awaiting payment.');
+    }
+
+    const invoiceNumber = nonEmptyString(order['invoiceNumber']);
+    const amount = Number(order['totalAmount']);
+    const currency = nonEmptyString(order['currency']);
+    if (!invoiceNumber || invoiceNumber.length > 36 || !Number.isFinite(amount) || amount <= 0 || !currency) {
+      throw new StorefrontOrdersApiError(422, 'The saved order has invalid payment details.');
+    }
+
+    const publicApiKey = process.env['MAYA_PUBLIC_API_KEY'] || 'pk-MOfNKu3FmHMVHtjyjG7vhr7vFevRkWxmxYL1Yq6iFk5';
+    const mayaApiUrl = process.env['MAYA_DYNAMIC_QR_API'] || 'https://pg-sandbox.paymaya.com/payments/v1/qr/payments';
+    const mayaResponse = await fetch(mayaApiUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Basic ${Buffer.from(`${publicApiKey}:`).toString('base64')}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        totalAmount: { currency, value: amount },
+        requestReferenceNumber: invoiceNumber
+      })
+    });
+    const mayaPayload: unknown = await mayaResponse.json().catch(() => null);
+    const mayaResult = asRecord(mayaPayload);
+    if (!mayaResponse.ok) {
+      console.error('Maya QR creation failed.', mayaResponse.status, mayaPayload);
+      res.status(502).json({
+        error: nonEmptyString(mayaResult['message']) || nonEmptyString(mayaResult['error']) || 'Maya could not create a QR payment.'
+      });
+      return;
+    }
+
+    const qrCodeBody = nonEmptyString(mayaResult['qrCodeBody']);
+    const paymentId = nonEmptyString(mayaResult['paymentId']);
+    if (!qrCodeBody || !paymentId) {
+      console.error('Maya returned an incomplete QR response.', mayaPayload);
+      throw new StorefrontOrdersApiError(502, 'Maya returned an incomplete QR payment response.');
+    }
+
+    const paymentRef = db.collection('payments').doc(paymentId);
+    await db.runTransaction(async transaction => {
+      const currentOrder = await transaction.get(orderRef);
+      if (!currentOrder.exists || currentOrder.data()?.['uid'] !== uid ||
+          currentOrder.data()?.['status'] !== 'DRAFT' ||
+          currentOrder.data()?.['orderStatus'] !== 'PendingPayment') {
+        throw new StorefrontOrdersApiError(409, 'This order is no longer awaiting payment.');
+      }
+      transaction.set(paymentRef, {
+        orderId,
+        invoiceNumber,
+        paymentId,
+        paymentProvider: 'Maya',
+        paymentStatus: 'Pending',
+        amount,
+        currency,
+        qrCodeBody,
+        checkoutUrl: nonEmptyString(mayaResult['redirectUrl']),
+        createdAt: new Date(),
+        updatedAt: new Date()
+      }, { merge: true });
+      transaction.update(orderRef, { paymentId, updatedAt: new Date() });
+    });
+
+    res.json({ qrCodeBody, paymentId, amount, currency, redirectUrl: mayaResult['redirectUrl'] || '' });
+  } catch (error) {
+    sendStorefrontOrdersApiError(res, error);
+  }
+});
+
 app.get('/v1/storefront/orders', async (req, res) => {
   const uid = await getAuthenticatedUid(req, res);
   if (!uid) return;
