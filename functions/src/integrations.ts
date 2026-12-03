@@ -7,6 +7,7 @@ import {
   normalizeStorefrontOrderStatus
 } from './storefront-order-status.js';
 import type { StorefrontOrderStatus } from './storefront-order-status.js';
+import { buildStorefrontLocations } from './storefront-locations.js';
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -161,22 +162,15 @@ app.get('/v1/storefront/locations', async (req, res) => {
     const storesSnapshot = await db.collection('stores')
       .where('companyId', '==', companyId)
       .get();
+    const branchesSnapshot = await db.collection('branches')
+      .where('companyId', '==', companyId)
+      .get();
     res.json({
-      locations: storesSnapshot.docs
-        .filter(document => document.data()['status'] === 'active')
-        .map(document => {
-          const store = document.data();
-          return {
-            id: document.id,
-            companyId,
-            storeId: document.id,
-            branchName: nonEmptyString(store['branchName']) || nonEmptyString(store['storeName']),
-            address: nonEmptyString(store['address']),
-            status: 'active',
-            storeHours: nonEmptyString(store['storeHours']) || 'Hours not listed'
-          };
-        })
-        .filter(location => location.branchName)
+      locations: buildStorefrontLocations(
+        companyId,
+        storesSnapshot.docs.map(document => ({ id: document.id, data: document.data() })),
+        branchesSnapshot.docs.map(document => ({ id: document.id, data: document.data() }))
+      )
     });
   } catch (error) {
     sendStorefrontOrdersApiError(res, error);

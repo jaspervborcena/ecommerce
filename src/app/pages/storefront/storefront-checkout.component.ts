@@ -1421,7 +1421,7 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     this.mayaQrError.set('');
     this.deliveryStatus.set('NotBooked');
     this.listenToOrder(orderId);
-    void this.showMayaQr(invoiceNumber);
+    void this.showMayaQr(invoiceNumber, review.total, review.currency);
   }
 
   private listenToOrder(orderId: string): void {
@@ -1499,12 +1499,18 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
 
   retryMayaQr(): void {
     const invoiceNumber = this.draftOrder()?.invoiceNumber;
-    if (invoiceNumber) {
-      void this.showMayaQr(invoiceNumber, true);
+    const review = this.reviewSnapshot();
+    if (invoiceNumber && review) {
+      void this.showMayaQr(invoiceNumber, review.total, review.currency, true);
     }
   }
 
-  private async showMayaQr(invoiceNumber: string, retry = false): Promise<void> {
+  private async showMayaQr(
+    invoiceNumber: string,
+    amount: number,
+    currency: string,
+    retry = false
+  ): Promise<void> {
     if (this.mayaQrLoading() || (!retry && this.mayaQrInvoiceRequested === invoiceNumber)) {
       return;
     }
@@ -1513,39 +1519,67 @@ export class StorefrontCheckoutComponent implements AfterViewInit, OnInit, OnDes
     this.mayaQrLoading.set(true);
     this.mayaQrError.set('');
     try {
+      const directSandboxRequest = Boolean(environment.api.mayaPublicApiKey);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      let requestBody: Record<string, unknown>;
+
+      if (directSandboxRequest) {
+        headers['Authorization'] = `Basic ${btoa(`${environment.api.mayaPublicApiKey}:`)}`;
+        headers['X-Idempotency-Key'] = invoiceNumber;
+        requestBody = {
+          totalAmount: {
+            currency,
+            value: amount.toFixed(2)
+          },
+          requestReferenceNumber: invoiceNumber
+        };
+      } else {
+        requestBody = { invoiceNumber };
+      }
+
       const response = await fetch(environment.api.mayaDynamicQrApi, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoiceNumber })
+        headers,
+        body: JSON.stringify(requestBody)
       });
       const payload: unknown = await response.json();
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         throw new Error('The Maya payment service returned an invalid response.');
       }
+
       const result = payload as Record<string, unknown>;
       if (!response.ok) {
         throw new Error(typeof result['error'] === 'string'
           ? result['error']
-          : 'Could not create Maya QR payment.');
+          : typeof result['message'] === 'string'
+            ? result['message']
+            : 'Could not create Maya QR payment.');
       }
 
       const qrCodeBody = result['qrCodeBody'];
-      const amountValue = result['amount'];
-      const amount = typeof amountValue === 'number'
-        ? amountValue
-        : typeof amountValue === 'string' ? Number(amountValue) : Number.NaN;
-      const currency = result['currency'];
+      const paymentAmount = directSandboxRequest
+        ? amount
+        : typeof result['amount'] === 'number'
+          ? result['amount']
+          : typeof result['amount'] === 'string' ? Number(result['amount']) : Number.NaN;
+      const paymentCurrency = directSandboxRequest ? currency : result['currency'];
+      const paymentId = result['paymentId'];
       if (typeof qrCodeBody !== 'string' || !qrCodeBody ||
-          !Number.isFinite(amount) || typeof currency !== 'string' || !currency.trim()) {
+          !Number.isFinite(paymentAmount) ||
+          typeof paymentCurrency !== 'string' || !paymentCurrency.trim() ||
+          (directSandboxRequest && (typeof paymentId !== 'string' || !paymentId))) {
         throw new Error('The Maya payment service returned an invalid QR response.');
       }
 
       this.mayaQrImageUrl.set(await QRCode.toDataURL(qrCodeBody));
-      this.mayaQrAmount.set(amount);
-      this.mayaQrCurrency.set(currency);
+      this.mayaQrAmount.set(paymentAmount);
+      this.mayaQrCurrency.set(paymentCurrency);
       this.mayaCheckoutUrl.set(typeof result['redirectUrl'] === 'string' ? result['redirectUrl'] : '');
+      if (typeof paymentId === 'string' && paymentId) {
+        this.watchPayment(paymentId);
+      }
     } catch (error) {
-      console.error('Could not create Maya Sandbox QR.', error);
+      console.error('Could not create Maya QR.', error);
       this.mayaQrInvoiceRequested = '';
       this.mayaQrError.set(error instanceof Error ? error.message : 'Could not create Maya QR payment.');
     } finally {

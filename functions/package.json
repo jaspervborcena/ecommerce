@@ -13,6 +13,7 @@
     "serve": "firebase emulators:start --only functions",
     "deploy": "firebase deploy --only functions",
     "lint": "echo 'no lint configured'",
+    "test:locations": "npm run build && node --test scripts/storefront-locations.spec.js",
     "test:backfill": "node --test scripts/sample-data-backfill.spec.js"
   },
   "dependencies": {
