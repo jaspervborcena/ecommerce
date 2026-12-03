@@ -25,8 +25,8 @@ export const environment = {
     mayaDynamicQrApi: "https://pg-sandbox.paymaya.com/payments/v1/qr/payments",
     mayaPublicApiKey: "pk-MOfNKu3FmHMVHtjyjG7vhr7vFevRkWxmxYL1Yq6iFk5",
     storefrontOrdersApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/orders",
-    storefrontPickupApi: "https://us-central1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/pickup-details",
-    storefrontLocationsApi: "https://us-central1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/locations",
+    storefrontPickupApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/pickup-details",
+    storefrontLocationsApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/locations",
   },
   inventory: {
     reconciliationMode: 'recon' as 'legacy' | 'recon'
