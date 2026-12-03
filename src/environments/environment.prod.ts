@@ -26,6 +26,7 @@ export const environment = {
     mayaDynamicQrApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/maya_create_dynamic_qr",
     mayaPublicApiKey: "",
     storefrontOrdersApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/orders",
+    storefrontProductsApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/products",
     storefrontPickupApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/pickup-details",
     storefrontLocationsApi: "https://asia-east1-jasperpos-1dfd5.cloudfunctions.net/integrations/v1/storefront/locations",
   },

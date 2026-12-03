@@ -23,6 +23,7 @@ export interface AppEnvironment {
     mayaDynamicQrApi: string;
     mayaPublicApiKey: string;
     storefrontOrdersApi: string;
+    storefrontProductsApi: string;
     storefrontPickupApi: string;
     storefrontLocationsApi: string;
   };

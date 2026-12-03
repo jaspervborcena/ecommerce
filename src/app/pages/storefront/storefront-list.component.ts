@@ -1,9 +1,9 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { Firestore, collection, getDocs, query, where } from '@angular/fire/firestore';
 import { StorefrontCartService } from '../../services/storefront-cart.service';
 import { AuthService } from '../../services/auth.service';
+import { StorefrontProductsService } from '../../services/storefront-products.service';
 import { environment } from '../../../environments/environment';
 import { StorefrontProduct } from '../../interfaces/storefront-product.interface';
 
@@ -97,7 +97,7 @@ export class StorefrontListComponent {
   private route = inject(ActivatedRoute);
   private cartService = inject(StorefrontCartService);
   private authService = inject(AuthService);
-  private firestore = inject(Firestore);
+  private storefrontProducts = inject(StorefrontProductsService);
 
   products = signal<StorefrontProduct[]>([]);
   canManageOrders = computed(() =>
@@ -132,31 +132,7 @@ export class StorefrontListComponent {
       this.cartService.setActiveStore(storeId, 'PHP', branchId, companyId);
       await this.loadStoreDetails(storeId, companyId, branchId || this.cartService.getCartSnapshot().branchId);
 
-      const productsSnapshot = await getDocs(query(
-        collection(this.firestore, 'products'),
-        where('storeId', '==', storeId),
-        where('status', '==', 'active')
-      ));
-      this.products.set(productsSnapshot.docs.flatMap(productDocument => {
-        const product = productDocument.data();
-        if (typeof product['productName'] !== 'string' ||
-            typeof product['sellingPrice'] !== 'number' ||
-            !Number.isFinite(product['sellingPrice'])) {
-          return [];
-        }
-        return [{
-          id: productDocument.id,
-          storeId,
-          productName: product['productName'],
-          sellingPrice: product['sellingPrice'],
-          currency: typeof product['currency'] === 'string' ? product['currency'] : 'PHP',
-          imageUrl: typeof product['imageUrl'] === 'string' ? product['imageUrl'] : undefined,
-          shortDescription: typeof product['shortDescription'] === 'string' ? product['shortDescription'] : undefined,
-          description: typeof product['description'] === 'string' ? product['description'] : undefined,
-          skuId: typeof product['skuId'] === 'string' ? product['skuId'] : undefined,
-          category: typeof product['category'] === 'string' ? product['category'] : undefined
-        }];
-      }));
+      this.products.set(await this.storefrontProducts.listForStore(storeId, companyId));
     } catch (err) {
       console.error('Storefront load error', err);
       this.products.set([]);

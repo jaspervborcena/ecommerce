@@ -8,6 +8,7 @@ import {
 } from './storefront-order-status.js';
 import type { StorefrontOrderStatus } from './storefront-order-status.js';
 import { buildStorefrontLocations } from './storefront-locations.js';
+import { toPublicStorefrontProduct } from './storefront-products.js';
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -116,41 +117,6 @@ async function findActiveStore(storeId: string, companyId: string) {
   ) || null;
 }
 
-function toPublicStorefrontProduct(
-  productId: string,
-  product: Record<string, unknown>,
-  storeId: string,
-  companyId: string
-): Record<string, unknown> | null {
-  const productStoreId = nonEmptyString(product['storeId']);
-  const productCompanyId = nonEmptyString(product['companyId']);
-  const productName = nonEmptyString(product['productName']);
-  const sellingPrice = product['sellingPrice'];
-  if (product['status'] !== 'active' ||
-      productStoreId !== storeId ||
-      (productCompanyId && productCompanyId !== companyId) ||
-      !productName ||
-      typeof sellingPrice !== 'number' ||
-      !Number.isFinite(sellingPrice)) {
-    return null;
-  }
-
-  const publicProduct: Record<string, unknown> = {
-    id: productId,
-    storeId,
-    productName,
-    sellingPrice,
-    currency: nonEmptyString(product['currency']) || 'PHP'
-  };
-  for (const field of ['shortDescription', 'description', 'skuId', 'category', 'unitType', 'imageUrl']) {
-    const value = product[field];
-    if (typeof value === 'string' && value.trim()) {
-      publicProduct[field] = value.trim();
-    }
-  }
-  return publicProduct;
-}
-
 app.get('/v1/storefront/locations', async (req, res) => {
   const companyId = typeof req.query['companyId'] === 'string' ? req.query['companyId'].trim() : '';
   if (!companyId || companyId.length > 128) {
@@ -195,7 +161,7 @@ app.get('/v1/storefront/products', async (req, res) => {
       .get();
     res.json({
       products: products.docs
-        .map(document => toPublicStorefrontProduct(document.id, document.data(), storeId, companyId))
+        .map(document => toPublicStorefrontProduct(document.id, document.data(), storeId))
         .filter((product): product is Record<string, unknown> => product !== null)
     });
   } catch (error) {
@@ -222,7 +188,7 @@ app.get('/v1/storefront/products/:productId', async (req, res) => {
     if (!store) {
       throw new StorefrontOrdersApiError(404, 'Product not found for this storefront.');
     }
-    const publicProduct = toPublicStorefrontProduct(productSnapshot.id, product, storeId, companyId);
+    const publicProduct = toPublicStorefrontProduct(productSnapshot.id, product, storeId);
     if (!publicProduct) {
       throw new StorefrontOrdersApiError(404, 'Product is not available.');
     }

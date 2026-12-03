@@ -1,8 +1,9 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { Firestore, doc, getDoc } from '@angular/fire/firestore';
 import { StorefrontCartService } from '../../services/storefront-cart.service';
+import { StorefrontProductsService } from '../../services/storefront-products.service';
+import { environment } from '../../../environments/environment';
 import { StorefrontProduct } from '../../interfaces/storefront-product.interface';
 
 @Component({
@@ -53,7 +54,7 @@ import { StorefrontProduct } from '../../interfaces/storefront-product.interface
 export class StorefrontDetailComponent {
   private route = inject(ActivatedRoute);
   private cartService = inject(StorefrontCartService);
-  private firestore = inject(Firestore);
+  private storefrontProducts = inject(StorefrontProductsService);
 
   product = signal<StorefrontProduct | null>(null);
   isLoading = signal<boolean>(true);
@@ -72,32 +73,15 @@ export class StorefrontDetailComponent {
         this.product.set(null);
         return;
       }
-      const selectedStoreId = this.cartService.getCartSnapshot().storeId;
+      const cart = this.cartService.getCartSnapshot();
+      const selectedStoreId = cart.storeId;
       if (!selectedStoreId) {
         throw new Error('The selected store is missing.');
       }
-      const productSnapshot = await getDoc(doc(this.firestore, 'products', id));
-      const productData = productSnapshot.data();
-      if (!productSnapshot.exists() ||
-          productData?.['status'] !== 'active' ||
-          productData['storeId'] !== selectedStoreId ||
-          typeof productData['productName'] !== 'string' ||
-          typeof productData['sellingPrice'] !== 'number' ||
-          !Number.isFinite(productData['sellingPrice'])) {
+      const product = await this.storefrontProducts.getProduct(id, cart.companyId || environment.companyId);
+      if (product.storeId !== selectedStoreId) {
         throw new Error('The requested product is unavailable.');
       }
-      const product: StorefrontProduct = {
-        id: productSnapshot.id,
-        storeId: selectedStoreId,
-        productName: productData['productName'],
-        sellingPrice: productData['sellingPrice'],
-        currency: typeof productData['currency'] === 'string' ? productData['currency'] : 'PHP',
-        imageUrl: typeof productData['imageUrl'] === 'string' ? productData['imageUrl'] : undefined,
-        shortDescription: typeof productData['shortDescription'] === 'string' ? productData['shortDescription'] : undefined,
-        description: typeof productData['description'] === 'string' ? productData['description'] : undefined,
-        skuId: typeof productData['skuId'] === 'string' ? productData['skuId'] : undefined,
-        category: typeof productData['category'] === 'string' ? productData['category'] : undefined
-      };
       this.product.set(product);
       this.cartService.setActiveStore(product.storeId, product.currency || 'PHP');
     } catch (err) {
